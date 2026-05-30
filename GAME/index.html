@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Retro 8-Bit Super Mario Platformer</title>
+  <title>Super Mario World - 16-Bit SNES Edition</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,36 +15,65 @@
     <div class="crt-effect"></div>
     <div class="crt-vignette"></div>
 
-    <!-- HUD Header Panel -->
+    <!-- HUD Header Panel (16-Bit SNES Layout) -->
     <header class="game-header">
-      <div class="hud-item">MARIO<br><span id="hudScore">000000</span></div>
-      <div class="hud-item">COINS<br><span class="hud-coin">x<span id="hudCoins">00</span></span></div>
-      <div class="hud-item">LIVES<br><span id="hudLives">3</span></div>
-      <div class="hud-item">TIME<br><span id="hudTime">400</span></div>
+      <div class="hud-item">
+        <div class="hud-label">MARIO</div>
+        <div class="hud-val" id="hudScore">000000</div>
+      </div>
+      <div class="hud-item">
+        <div class="hud-label">COINS</div>
+        <div class="hud-val hud-coin">x<span id="hudCoins">00</span></div>
+      </div>
+      <div class="hud-item">
+        <div class="hud-label">WORLD</div>
+        <div class="hud-val"><span class="accent" id="hudLevelName">1-1</span></div>
+      </div>
+      <div class="hud-item">
+        <div class="hud-label">LIVES</div>
+        <div class="hud-val">x<span id="hudLives">3</span></div>
+      </div>
+      <div class="hud-item">
+        <div class="hud-label">TIME</div>
+        <div class="hud-val" id="hudTime">400</div>
+      </div>
     </header>
 
     <!-- Game canvas -->
-    <canvas id="gameCanvas" width="800" height="430"></canvas>
+    <canvas id="gameCanvas" width="960" height="450"></canvas>
 
-    <!-- START / MENU SCREEN OVERLAY -->
+    <!-- START / MENU SCREEN OVERLAY (16-Bit Edition) -->
     <div id="startScreen" class="screen-overlay">
-      <h1>SUPER MARIO</h1>
-      <p class="subtitle">RETRO 8-BIT EDITION<br><br>鍵盤操作：[A/D] 或 [←/→] 移動<br>[Space] 或 [Z] 跳躍<br>[Shift] 奔跑 | [X] 發射火球 (火球狀態)</p>
+      <h1>SUPER MARIO WORLD</h1>
+      <p class="subtitle">16-BIT SNES REMAKE<br><br>控制說明：[A/D] 或 [←/→] 移動（具有加速度慣性）<br>[Space] / [Z] / [Enter] 跳躍 | [Shift] 奔跑<br>[X] 發射火球 (火球狀態) 或 **抱起/投擲龜殼** (按住不放以抱起，放開投擲)</p>
+      
+      <!-- Level Card Selection Menu -->
+      <div class="level-select-container">
+        <div class="level-card active" id="lvlCard1">
+          <div class="level-title">關卡 1：恐龍樂園</div>
+          <div class="level-desc">經典綠色草原關卡，充滿丘陵與視差背景。</div>
+        </div>
+        <div class="level-card" id="lvlCard2">
+          <div class="level-title">關卡 2：巧克力島</div>
+          <div class="level-desc">具有浮動木頭平台、天空飛龜與更高挑戰性的地形。</div>
+        </div>
+      </div>
+
       <button class="btn" id="btnStartGame">START GAME</button>
     </div>
 
     <!-- GAME OVER SCREEN OVERLAY -->
     <div id="gameOverScreen" class="screen-overlay hidden">
-      <h1 style="color: #ff0000;">GAME OVER</h1>
+      <h1 style="color: #ff007f;">GAME OVER</h1>
       <p class="subtitle">你已耗盡所有生命！</p>
-      <button class="btn" id="btnTryAgain" style="background: #ff0055;">TRY AGAIN</button>
+      <button class="btn" id="btnTryAgain" style="background: #ff007f; color: #fff;">TRY AGAIN</button>
     </div>
 
     <!-- LEVEL COMPLETE / WIN SCREEN OVERLAY -->
     <div id="winScreen" class="screen-overlay hidden">
-      <h1 style="color: #39ff14;">VICTORY!</h1>
-      <p class="subtitle">恭喜你！成功抵達終點旗桿！</p>
-      <button class="btn" id="btnPlayAgain" style="background: #39ff14;">PLAY AGAIN</button>
+      <h1 style="color: #00ffff;">COURSE CLEAR!</h1>
+      <p class="subtitle" style="color: #a5ffa5;">恭喜通關！完美的 16-Bit 冒險！</p>
+      <button class="btn" id="btnPlayAgain" style="background: #39ff14; color: #000;">PLAY AGAIN</button>
     </div>
 
   </div>
@@ -56,8 +85,8 @@
       <button class="ctrl-btn" id="btnRight">→</button>
     </div>
     <div class="action-buttons">
-      <button class="ctrl-btn" id="btnAction" style="background: rgba(255, 69, 0, 0.4);">X</button>
-      <button class="ctrl-btn" id="btnJump" style="background: rgba(57, 255, 20, 0.4);">A</button>
+      <button class="ctrl-btn" id="btnAction" style="background: rgba(255, 0, 127, 0.45);">X</button>
+      <button class="ctrl-btn" id="btnJump" style="background: rgba(0, 255, 255, 0.45);">A</button>
     </div>
   </div>
 

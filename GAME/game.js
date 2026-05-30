@@ -7,18 +7,20 @@ const sounds = {
   playPowerup() { if (window.sounds) window.sounds.playPowerup(); },
   playDie() { if (window.sounds) window.sounds.playDie(); },
   playWin() { if (window.sounds) window.sounds.playWin(); },
-  playShoot() { if (window.sounds) window.sounds.playShoot(); }
+  playShoot() { if (window.sounds) window.sounds.playShoot(); },
+  playSkid() { if (window.sounds) window.sounds.playSkid(); },
+  playThrow() { if (window.sounds) window.sounds.playThrow(); }
 };
 
 // Configuration constants
 const TILE_SIZE = 32;
-const GRAVITY = 0.5;
-const FRICTION = 0.85;
-const WALK_SPEED = 0.25;
-const RUN_SPEED = 0.45;
-const MAX_WALK_SPEED = 3.5;
-const MAX_RUN_SPEED = 6.0;
-const JUMP_FORCE = -11.0;
+const GRAVITY = 0.45;
+const FRICTION = 0.88;
+const ACCEL_WALK = 0.12;
+const ACCEL_RUN = 0.22;
+const MAX_WALK = 3.8;
+const MAX_RUN = 6.5;
+const JUMP_FORCE = -11.5;
 const TERMINAL_VELOCITY = 10.0;
 
 class Game {
@@ -27,190 +29,218 @@ class Game {
     this.ctx = this.canvas.getContext('2d');
     this.ctx.imageSmoothingEnabled = false;
 
-    // Game state
+    // Game states
     this.score = 0;
     this.coins = 0;
     this.lives = 3;
     this.time = 400;
-    this.level = 1;
+    this.level = 1; // 1 = Dinosaur Land, 2 = Chocolate Island
     this.state = 'MENU'; // MENU, PLAYING, GAMEOVER, WIN
 
-    // Controls
-    this.keys = {};
-    this.camera = { x: 0, y: 0, width: 800, height: 480 };
+    // Controls & Camera
+    this.input = { left: false, right: false, jump: false, run: false, shoot: false };
+    this.camera = { x: 0, y: 0, width: 960, height: 450 };
 
-    // Setup input listeners
     this.setupInput();
+    this.setupLevelSelectionUI();
 
-    // Game loop timers
     this.lastTime = 0;
     this.timeTimer = 0;
 
-    // Reset/Setup level
     this.resetLevel();
+  }
+
+  setupLevelSelectionUI() {
+    const card1 = document.getElementById('lvlCard1');
+    const card2 = document.getElementById('lvlCard2');
+
+    if (card1 && card2) {
+      card1.addEventListener('click', () => {
+        sounds.init();
+        this.level = 1;
+        card1.classList.add('active');
+        card2.classList.remove('active');
+      });
+      card2.addEventListener('click', () => {
+        sounds.init();
+        this.level = 2;
+        card2.classList.add('active');
+        card1.classList.remove('active');
+      });
+    }
   }
 
   resetLevel() {
     this.camera.x = 0;
     this.time = 400;
     this.timeTimer = 0;
-    
-    // Player settings
+
+    // 16-Bit Player State Machine
     this.player = {
       x: TILE_SIZE * 2,
-      y: TILE_SIZE * 10,
+      y: TILE_SIZE * 9,
       vx: 0,
       vy: 0,
-      width: 24,
-      height: 28,
+      width: 26,
+      height: 30,
       isGrounded: false,
       state: 'small', // 'small', 'super', 'fire'
       invincibilityFrames: 0,
-      direction: 1, // 1 = right, -1 = left
-      isJumping: false,
-      jumpTimer: 0,
-      isRunning: false,
       facing: 'right',
-      frame: 0,
-      frameTimer: 0,
+      direction: 1,
+      isJumping: false,
+      crouching: false,
+      skidding: false,
+      skidTimer: 0,
+      carriedEntity: null, // shell currently held
       deathTimer: 0,
-      crouching: false
+      frame: 0,
+      frameTimer: 0
     };
 
-    // Arrays of entities
     this.enemies = [];
     this.powerups = [];
     this.projectiles = [];
     this.particles = [];
-    this.coinsList = [];
+    this.movingPlatforms = [];
 
-    // Map size
-    this.mapCols = 200;
-    this.mapRows = 15;
+    this.mapCols = 220;
+    this.mapRows = 14;
     this.mapWidth = this.mapCols * TILE_SIZE;
     this.mapHeight = this.mapRows * TILE_SIZE;
 
-    // Generate Tilemap
     this.tilemap = [];
     this.generateLevel();
   }
 
   generateLevel() {
-    // Fill with empty space
+    // Fill with sky/air
     for (let r = 0; r < this.mapRows; r++) {
       this.tilemap[r] = new Array(this.mapCols).fill(0);
     }
 
-    // Tile Legend:
-    // 0 = air, 1 = solid dirt ground, 2 = top grass, 3 = brick, 4 = question mark block (coin), 
-    // 5 = question mark block (mushroom), 6 = block hit/empty, 7 = solid stone block, 
-    // 8 = green pipe top-left, 9 = green pipe top-right, 10 = green pipe shaft-left, 11 = green pipe shaft-right
-    // 12 = question mark block (fireflower)
+    // Set Level Name
+    const lvlLabel = document.getElementById('hudLevelName');
+    if (lvlLabel) {
+      lvlLabel.innerText = this.level === 1 ? '1-1' : '1-2';
+    }
 
-    // Draw Ground
+    // Ground & Pit generation based on Level Selection
     for (let c = 0; c < this.mapCols; c++) {
-      // Create holes/gaps in the ground for platforming fun
-      if ((c >= 30 && c <= 32) || (c >= 70 && c <= 72) || (c >= 120 && c <= 123) || (c >= 155 && c <= 157)) {
-        continue;
-      }
-      this.tilemap[13][c] = 2; // Grass top
-      this.tilemap[14][c] = 1; // Dirt bottom
-    }
-
-    // Set Flagpole ending
-    const flagCol = 190;
-    for (let r = 2; r <= 12; r++) {
-      // Flagpole rod
-      this.tilemap[r][flagCol] = 99; // Flagpole trigger / sprite
-    }
-    // Block base for flag
-    this.tilemap[12][flagCol] = 7;
-
-    // Add pipes
-    this.addPipe(16, 11, 2);
-    this.addPipe(42, 10, 3);
-    this.addPipe(60, 11, 2);
-    this.addPipe(90, 10, 3);
-    this.addPipe(110, 11, 2);
-    this.addPipe(135, 9, 4);
-    this.addPipe(170, 11, 2);
-
-    // Place bricks and question blocks
-    // First section
-    this.addBrickLine(22, 9, 5);
-    this.tilemap[9][24] = 4; // Coin block
-    this.tilemap[9][25] = 5; // Mushroom block
-
-    // Second section (overlapping stairs)
-    this.tilemap[9][48] = 4;
-    this.tilemap[9][49] = 12; // Fire flower block
-    this.tilemap[9][50] = 3;
-    this.tilemap[5][49] = 4; // High question block
-
-    // Pyramids/Staircases (stone blocks 7)
-    this.addStairs(65, 12, 4, true);
-    this.addStairs(74, 12, 4, false);
-
-    this.addStairs(140, 12, 5, true);
-    this.addStairs(147, 12, 5, false);
-
-    // High brick run
-    for (let c = 80; c <= 88; c++) {
-      if (c % 2 === 0) {
-        this.tilemap[9][c] = 3; // brick
+      if (this.level === 1) {
+        // Level 1: Grassland with standard gaps
+        if ((c >= 32 && c <= 34) || (c >= 75 && c <= 78) || (c >= 125 && c <= 128) || (c >= 165 && c <= 168)) {
+          continue;
+        }
       } else {
-        this.tilemap[9][c] = 4; // coin block
+        // Level 2: Chocolate Island (More sky, larger gaps, athletic focus)
+        if ((c >= 25 && c <= 29) || (c >= 60 && c <= 65) || (c >= 100 && c <= 106) || (c >= 140 && c <= 146) || (c >= 172 && c <= 178)) {
+          continue;
+        }
       }
+      this.tilemap[12][c] = 2; // Grass cap
+      this.tilemap[13][c] = 1; // Dirt block
     }
-    // Mushroom block in high brick run
-    this.tilemap[5][84] = 5;
 
-    // Final castle staircase
-    this.addStairs(180, 12, 8, true);
+    // Flagpole Course Complete Gate at Column 205
+    const flagCol = 205;
+    for (let r = 2; r <= 11; r++) {
+      this.tilemap[r][flagCol] = 99; // Flagpole Rod
+    }
+    this.tilemap[11][flagCol] = 7; // Base
 
-    // Populate Enemies
-    // Goombas (squashable)
-    const goombaCols = [20, 26, 35, 45, 52, 68, 82, 86, 95, 102, 115, 128, 142, 150, 163, 178];
-    goombaCols.forEach(col => {
-      this.enemies.push({
-        x: col * TILE_SIZE,
-        y: TILE_SIZE * 12,
-        vx: -1,
-        vy: 0,
-        width: 28,
-        height: 28,
-        type: 'goomba',
-        state: 'walk',
-        direction: -1,
-        animFrame: 0,
-        animTimer: 0
+    if (this.level === 1) {
+      // LEVEL 1: Dinosaur Land Elements
+      this.addPipe(18, 10, 2);
+      this.addPipe(48, 9, 3);
+      this.addPipe(88, 10, 2);
+      this.addPipe(132, 9, 3);
+
+      // Question blocks and Bricks
+      this.addBrickLine(24, 8, 4);
+      this.tilemap[8][25] = 4; // Coin
+      this.tilemap[8][26] = 5; // Mushroom
+
+      this.addBrickLine(56, 8, 6);
+      this.tilemap[8][58] = 12; // Fireflower
+      this.tilemap[8][59] = 4;
+
+      this.addStairs(98, 11, 4, true);
+      this.addStairs(105, 11, 4, false);
+
+      // Distribute standard walking enemies
+      const goombas = [22, 38, 54, 70, 84, 94, 112, 120, 138, 150, 160, 180, 192];
+      goombas.forEach(col => {
+        this.enemies.push({
+          x: col * TILE_SIZE, y: TILE_SIZE * 11,
+          vx: -1.2, vy: 0, width: 28, height: 28,
+          type: 'goomba', state: 'walk', direction: -1,
+          animFrame: 0, animTimer: 0
+        });
       });
-    });
 
-    // Koopas (turn into shells)
-    const koopaCols = [38, 55, 78, 105, 131, 148, 167];
-    koopaCols.forEach(col => {
-      this.enemies.push({
-        x: col * TILE_SIZE,
-        y: TILE_SIZE * 11.5,
-        vx: -0.8,
-        vy: 0,
-        width: 28,
-        height: 36,
-        type: 'koopa',
-        state: 'walk',
-        direction: -1,
-        animFrame: 0,
-        animTimer: 0,
-        shellTimer: 0
+      const koopas = [40, 78, 116, 156, 185];
+      koopas.forEach(col => {
+        this.enemies.push({
+          x: col * TILE_SIZE, y: TILE_SIZE * 10.5,
+          vx: -1.0, vy: 0, width: 28, height: 36,
+          type: 'koopa', state: 'walk', direction: -1,
+          animFrame: 0, animTimer: 0, shellTimer: 0
+        });
       });
-    });
+
+    } else {
+      // LEVEL 2: Chocolate Island Elements (Athletic, Cave, Winged Koopas & Moving Logs)
+      this.addPipe(16, 10, 2);
+      this.addPipe(80, 10, 2);
+
+      // Floating athletic blocks
+      this.addBrickLine(34, 7, 5);
+      this.tilemap[7][36] = 5; // Mushroom
+      this.tilemap[7][37] = 12; // Fireflower
+
+      // Moving Platforms (Logs)
+      this.movingPlatforms.push({
+        x: 44 * TILE_SIZE, y: 7 * TILE_SIZE,
+        startX: 44 * TILE_SIZE, endX: 52 * TILE_SIZE,
+        vy: 0, vx: 2, width: 96, height: 20, direction: 1
+      });
+
+      this.movingPlatforms.push({
+        x: 108 * TILE_SIZE, y: 8 * TILE_SIZE,
+        startY: 5 * TILE_SIZE, endY: 10 * TILE_SIZE,
+        vy: 1.5, vx: 0, width: 96, height: 20, direction: 1
+      });
+
+      this.movingPlatforms.push({
+        x: 148 * TILE_SIZE, y: 7 * TILE_SIZE,
+        startX: 148 * TILE_SIZE, endX: 158 * TILE_SIZE,
+        vy: 0, vx: 2.5, width: 96, height: 20, direction: 1
+      });
+
+      // Winged Flying Koopas (Hops up and down rhythmically)
+      const wingedKoopaCols = [30, 56, 74, 92, 115, 134, 150, 168, 188];
+      wingedKoopaCols.forEach(col => {
+        this.enemies.push({
+          x: col * TILE_SIZE, y: TILE_SIZE * 7,
+          vx: -1.0, vy: 0, width: 28, height: 36,
+          type: 'winged_koopa', state: 'fly', direction: -1,
+          wingFrame: 0, wingTimer: 0, flyTimer: Math.random() * Math.PI
+        });
+      });
+
+      // Floating log block runs
+      for (let c = 120; c <= 124; c++) {
+        this.tilemap[6][c] = 7;
+      }
+      this.tilemap[6][122] = 12;
+    }
   }
 
   addPipe(col, topRow, height) {
     this.tilemap[topRow][col] = 8;
     this.tilemap[topRow][col + 1] = 9;
-    for (let r = topRow + 1; r < 13; r++) {
+    for (let r = topRow + 1; r < 12; r++) {
       this.tilemap[r][col] = 10;
       this.tilemap[r][col + 1] = 11;
     }
@@ -232,27 +262,16 @@ class Game {
   }
 
   setupInput() {
-    this.input = {
-      left: false,
-      right: false,
-      jump: false,
-      run: false,
-      shoot: false
-    };
-
     const handleKey = (e, isPressed) => {
       const code = e.code;
       const key = e.key ? e.key.toLowerCase() : '';
 
-      // Left controls (ArrowLeft, KeyA, a)
       if (code === 'ArrowLeft' || code === 'KeyA' || key === 'arrowleft' || key === 'a') {
         this.input.left = isPressed;
       }
-      // Right controls (ArrowRight, KeyD, d)
       if (code === 'ArrowRight' || code === 'KeyD' || key === 'arrowright' || key === 'd') {
         this.input.right = isPressed;
       }
-      // Jump/Start controls (Space, KeyZ, z, Enter)
       if (code === 'Space' || code === 'KeyZ' || code === 'Enter' || key === ' ' || key === 'z' || key === 'enter') {
         this.input.jump = isPressed;
         if (isPressed) {
@@ -265,16 +284,24 @@ class Game {
           }
         }
       }
-      // Shoot controls (KeyX, x)
       if (code === 'KeyX' || key === 'x') {
         this.input.shoot = isPressed;
-        if (isPressed && this.state === 'PLAYING' && this.player.state === 'fire') {
-          this.shootFireball();
+        
+        // Handle shooting or throwing held shell
+        if (isPressed && this.state === 'PLAYING') {
+          if (this.player.state === 'fire' && !this.player.carriedEntity) {
+            this.shootFireball();
+          }
+        } else if (!isPressed && this.player.carriedEntity) {
+          // Release Shift/X throws the shell!
+          this.throwCarriedShell();
         }
       }
-      // Run controls (Shift)
       if (code === 'ShiftLeft' || code === 'ShiftRight' || key === 'shift') {
         this.input.run = isPressed;
+        if (!isPressed && this.player.carriedEntity) {
+          this.throwCarriedShell();
+        }
       }
     };
 
@@ -287,8 +314,10 @@ class Game {
       handleKey(e, false);
     });
 
-    // Reset keys on blur to prevent stuck keys
     window.addEventListener('blur', () => {
+      if (this.player.carriedEntity) {
+        this.throwCarriedShell();
+      }
       this.input.left = false;
       this.input.right = false;
       this.input.jump = false;
@@ -296,31 +325,16 @@ class Game {
       this.input.shoot = false;
     });
 
-    // Button event listeners
+    // Menu click bindings
     const startBtn = document.getElementById('btnStartGame');
     const tryAgainBtn = document.getElementById('btnTryAgain');
     const playAgainBtn = document.getElementById('btnPlayAgain');
 
-    if (startBtn) {
-      startBtn.addEventListener('click', () => {
-        sounds.init();
-        this.startGame();
-      });
-    }
-    if (tryAgainBtn) {
-      tryAgainBtn.addEventListener('click', () => {
-        sounds.init();
-        this.startGame();
-      });
-    }
-    if (playAgainBtn) {
-      playAgainBtn.addEventListener('click', () => {
-        sounds.init();
-        this.startGame();
-      });
-    }
+    if (startBtn) startBtn.addEventListener('click', () => { sounds.init(); this.startGame(); });
+    if (tryAgainBtn) tryAgainBtn.addEventListener('click', () => { sounds.init(); this.startGame(); });
+    if (playAgainBtn) playAgainBtn.addEventListener('click', () => { sounds.init(); this.startGame(); });
 
-    // Touch controls setup
+    // Touch controls D-pad
     const leftBtn = document.getElementById('btnLeft');
     const rightBtn = document.getElementById('btnRight');
     const jumpBtn = document.getElementById('btnJump');
@@ -358,15 +372,28 @@ class Game {
       jumpBtn.addEventListener('mousedown', doJump);
     }
     if (actionBtn) {
-      const doAction = (e) => {
+      const startAct = (e) => {
         e.preventDefault();
         sounds.init();
-        if (this.state === 'PLAYING' && this.player.state === 'fire') {
+        this.input.shoot = true;
+        this.input.run = true;
+        if (this.state === 'PLAYING' && this.player.state === 'fire' && !this.player.carriedEntity) {
           this.shootFireball();
         }
       };
-      actionBtn.addEventListener('touchstart', doAction);
-      actionBtn.addEventListener('mousedown', doAction);
+      const endAct = (e) => {
+        e.preventDefault();
+        this.input.shoot = false;
+        this.input.run = false;
+        if (this.player.carriedEntity) {
+          this.throwCarriedShell();
+        }
+      };
+      actionBtn.addEventListener('touchstart', startAct);
+      actionBtn.addEventListener('touchend', endAct);
+      actionBtn.addEventListener('mousedown', startAct);
+      actionBtn.addEventListener('mouseup', endAct);
+      actionBtn.addEventListener('mouseleave', endAct);
     }
   }
 
@@ -386,11 +413,8 @@ class Game {
       this.player.vy = JUMP_FORCE;
       this.player.isGrounded = false;
       this.player.isJumping = true;
-      this.player.jumpTimer = 0.2;
       sounds.playJump();
-      
-      // Spawn jumping dust particle
-      this.createDust(this.player.x + this.player.width/2, this.player.y + this.player.height);
+      this.createDust(this.player.x + this.player.width / 2, this.player.y + this.player.height, 5);
     }
   }
 
@@ -398,60 +422,64 @@ class Game {
     sounds.playShoot();
     this.projectiles.push({
       x: this.player.facing === 'right' ? this.player.x + this.player.width : this.player.x - 12,
-      y: this.player.y + this.player.height/2,
-      vx: this.player.facing === 'right' ? 6 : -6,
-      vy: 2,
+      y: this.player.y + this.player.height / 2,
+      vx: this.player.facing === 'right' ? 7.5 : -7.5,
+      vy: 1.5,
       width: 12,
       height: 12,
-      bounceCount: 0
+      exploded: false
     });
+  }
+
+  throwCarriedShell() {
+    const shell = this.player.carriedEntity;
+    if (!shell) return;
+
+    sounds.playThrow();
+    shell.carried = false;
+    shell.state = 'kicked';
+    // Throw in facing direction
+    shell.vx = this.player.facing === 'right' ? 9.0 : -9.0;
+    shell.vy = -3.5; // slight upward arch on throw
+    
+    this.player.carriedEntity = null;
+    this.createDust(shell.x + 14, shell.y + 24, 6);
   }
 
   createDust(x, y, count = 3) {
     for (let i = 0; i < count; i++) {
       this.particles.push({
-        x: x,
-        y: y,
-        vx: (Math.random() - 0.5) * 2,
-        vy: -Math.random() * 2,
-        color: 'rgba(255,255,255,0.4)',
-        size: Math.random() * 4 + 2,
-        life: 0.3 + Math.random() * 0.2
+        x: x, y: y,
+        vx: (Math.random() - 0.5) * 3,
+        vy: -Math.random() * 2.5,
+        color: 'rgba(255, 255, 255, 0.45)',
+        size: Math.random() * 5 + 3,
+        life: 0.35 + Math.random() * 0.15
       });
     }
   }
 
   createBrickDebris(x, y) {
     const offsets = [
-      { vx: -2, vy: -6 },
-      { vx: 2, vy: -6 },
-      { vx: -1.5, vy: -3 },
-      { vx: 1.5, vy: -3 }
+      { vx: -2.5, vy: -7 }, { vx: 2.5, vy: -7 },
+      { vx: -1.5, vy: -4 }, { vx: 1.5, vy: -4 }
     ];
     offsets.forEach(offset => {
       this.particles.push({
-        x: x + TILE_SIZE/2,
-        y: y + TILE_SIZE/2,
-        vx: offset.vx,
-        vy: offset.vy,
-        color: '#b84418', // Brick color
-        size: 8,
-        life: 1.0,
-        isGravity: true
+        x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2,
+        vx: offset.vx, vy: offset.vy,
+        color: '#d84e1b', size: 9, life: 1.0, isGravity: true
       });
     });
   }
 
   createSparkles(x, y) {
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
       this.particles.push({
-        x: x,
-        y: y,
-        vx: (Math.random() - 0.5) * 4,
-        vy: (Math.random() - 0.5) * 4,
-        color: '#ffd700',
-        size: Math.random() * 3 + 2,
-        life: 0.4
+        x: x, y: y,
+        vx: (Math.random() - 0.5) * 5,
+        vy: (Math.random() - 0.5) * 5,
+        color: '#ffdf3a', size: Math.random() * 4 + 2, life: 0.4
       });
     }
   }
@@ -459,12 +487,11 @@ class Game {
   update(dt) {
     if (this.state !== 'PLAYING') return;
 
-    // Invincibility frame decay
     if (this.player.invincibilityFrames > 0) {
       this.player.invincibilityFrames--;
     }
 
-    // Time decay
+    // Game Timer ticking
     this.timeTimer += dt;
     if (this.timeTimer >= 1.0) {
       this.timeTimer = 0;
@@ -474,23 +501,24 @@ class Game {
       }
     }
 
-    // Apply inputs & player physics
+    // Update Moving Platforms
+    this.updateMovingPlatforms(dt);
+
+    // Apply Player Physics
     this.updatePlayerMovement(dt);
 
-    // Apply entity updates
+    // Update Entities
     this.updateEntities(dt);
 
-    // Camera following
-    this.camera.x = Math.max(this.camera.x, Math.floor(this.player.x - 200));
+    // Smooth horizontal camera with parallax offsets
+    this.camera.x = Math.max(this.camera.x, Math.floor(this.player.x - 260));
     this.camera.x = Math.min(this.camera.x, this.mapWidth - this.camera.width);
 
-    // Prevent player from scrolling off left edge
     if (this.player.x < this.camera.x) {
       this.player.x = this.camera.x;
       this.player.vx = 0;
     }
 
-    // Fall in pit check
     if (this.player.y > this.canvas.height) {
       this.killPlayer();
     }
@@ -499,51 +527,97 @@ class Game {
     this.particles.forEach(p => {
       p.x += p.vx;
       p.y += p.vy;
-      if (p.isGravity) {
-        p.vy += GRAVITY;
-      }
+      if (p.isGravity) p.vy += GRAVITY;
       p.life -= dt;
     });
     this.particles = this.particles.filter(p => p.life > 0);
 
-    // Update HUD display
+    // Write HUD counters
     document.getElementById('hudScore').innerText = String(this.score).padStart(6, '0');
     document.getElementById('hudCoins').innerText = String(this.coins).padStart(2, '0');
     document.getElementById('hudLives').innerText = this.lives;
     document.getElementById('hudTime').innerText = String(this.time).padStart(3, '0');
   }
 
+  updateMovingPlatforms(dt) {
+    this.movingPlatforms.forEach(plat => {
+      if (plat.vx !== 0) {
+        plat.x += plat.vx;
+        if (plat.x > plat.endX) {
+          plat.x = plat.endX;
+          plat.vx = -plat.vx;
+        } else if (plat.x < plat.startX) {
+          plat.x = plat.startX;
+          plat.vx = -plat.vx;
+        }
+      } else if (plat.vy !== 0) {
+        plat.y += plat.vy;
+        if (plat.y > plat.endY) {
+          plat.y = plat.endY;
+          plat.vy = -plat.vy;
+        } else if (plat.y < plat.startY) {
+          plat.y = plat.startY;
+          plat.vy = -plat.vy;
+        }
+      }
+    });
+  }
+
   updatePlayerMovement(dt) {
     if (this.player.deathTimer > 0) {
       this.player.deathTimer -= dt;
-      this.player.y += 3; // Drop dead player down screen
+      this.player.y += 3.5;
       if (this.player.deathTimer <= 0) {
         this.finishDeath();
       }
       return;
     }
 
-    const accel = this.input.run || this.input.shoot ? RUN_SPEED : WALK_SPEED;
-    const maxSpeed = this.input.run || this.input.shoot ? MAX_RUN_SPEED : MAX_WALK_SPEED;
+    // 16-Bit Momentum Physics
+    const isRunningMode = this.input.run || this.input.shoot;
+    const accel = isRunningMode ? ACCEL_RUN : ACCEL_WALK;
+    const maxSpeed = isRunningMode ? MAX_RUN : MAX_WALK;
 
-    this.player.isRunning = (Math.abs(this.player.vx) > MAX_WALK_SPEED);
+    this.player.isRunning = (Math.abs(this.player.vx) > MAX_WALK);
 
-    // Left/Right Controls
+    // Left/Right directional inertia
     if (this.input.left) {
-      this.player.vx -= accel;
+      // Skid detection: if moving right quickly but pressing left
+      if (this.player.vx > 1.0) {
+        if (!this.player.skidding) {
+          this.player.skidding = true;
+          sounds.playSkid();
+        }
+        this.player.vx -= accel * 2.2; // heavier deceleration on skidding
+        this.createDust(this.player.x + this.player.width / 2, this.player.y + this.player.height, 1);
+      } else {
+        this.player.skidding = false;
+        this.player.vx -= accel;
+      }
       this.player.facing = 'left';
       this.player.direction = -1;
     } else if (this.input.right) {
-      this.player.vx += accel;
+      // Skid detection: if moving left quickly but pressing right
+      if (this.player.vx < -1.0) {
+        if (!this.player.skidding) {
+          this.player.skidding = true;
+          sounds.playSkid();
+        }
+        this.player.vx += accel * 2.2;
+        this.createDust(this.player.x + this.player.width / 2, this.player.y + this.player.height, 1);
+      } else {
+        this.player.skidding = false;
+        this.player.vx += accel;
+      }
       this.player.facing = 'right';
       this.player.direction = 1;
     } else {
-      // Friction
+      this.player.skidding = false;
       this.player.vx *= FRICTION;
       if (Math.abs(this.player.vx) < 0.05) this.player.vx = 0;
     }
 
-    // Cap velocity
+    // Cap horizontal velocity
     if (this.player.vx > maxSpeed) this.player.vx = maxSpeed;
     if (this.player.vx < -maxSpeed) this.player.vx = -maxSpeed;
 
@@ -551,18 +625,38 @@ class Game {
     this.player.vy += GRAVITY;
     if (this.player.vy > TERMINAL_VELOCITY) this.player.vy = TERMINAL_VELOCITY;
 
-    // Perform sub-pixel/axis physical step with collision check
+    // Horizontal & Vertical step collision resolvers
     this.player.x += this.player.vx;
     this.checkCollisionsX();
+
+    // Check riding on moving platforms
+    let ridingPlatform = null;
+    this.movingPlatforms.forEach(plat => {
+      if (this.player.vx + this.player.x + this.player.width > plat.x &&
+          this.player.x < plat.x + plat.width &&
+          this.player.y + this.player.height <= plat.y + 4 &&
+          this.player.y + this.player.height + this.player.vy >= plat.y) {
+        ridingPlatform = plat;
+      }
+    });
+
+    if (ridingPlatform) {
+      this.player.y = ridingPlatform.y - this.player.height;
+      this.player.vy = 0;
+      this.player.isGrounded = true;
+      this.player.isJumping = false;
+      // Carry platform's velocity!
+      this.player.x += ridingPlatform.vx;
+    }
 
     this.player.y += this.player.vy;
     this.checkCollisionsY();
 
-    // Animation frames update
+    // Animation frame ticks
     if (this.player.vx !== 0 && this.player.isGrounded) {
-      this.player.frameTimer += dt * Math.abs(this.player.vx) * 2;
+      this.player.frameTimer += dt * Math.abs(this.player.vx) * 2.5;
       if (this.player.frameTimer > 1) {
-        this.player.frame = (this.player.frame + 1) % 3; // 3 frame run cycle
+        this.player.frame = (this.player.frame + 1) % 4; // detailed 4 frame run cycle
         this.player.frameTimer = 0;
       }
     } else {
@@ -578,8 +672,6 @@ class Game {
 
     for (let r = top; r <= bottom; r++) {
       if (r < 0 || r >= this.mapRows) continue;
-      
-      // Left/Right collisions with tiles
       for (let c = left; c <= right; c++) {
         if (c < 0 || c >= this.mapCols) continue;
         if (this.isSolidTile(this.tilemap[r][c])) {
@@ -605,23 +697,22 @@ class Game {
 
     for (let r = top; r <= bottom; r++) {
       if (r < 0 || r >= this.mapRows) continue;
-
       for (let c = left; c <= right; c++) {
         if (c < 0 || c >= this.mapCols) continue;
         const tileVal = this.tilemap[r][c];
 
         if (this.isSolidTile(tileVal)) {
-          if (this.player.vy > 0) { // landing
+          if (this.player.vy > 0) {
             this.player.y = r * TILE_SIZE - this.player.height;
             this.player.vy = 0;
             this.player.isGrounded = true;
             this.player.isJumping = false;
-          } else if (this.player.vy < 0) { // hitting ceiling
+          } else if (this.player.vy < 0) {
             this.player.y = (r + 1) * TILE_SIZE;
             this.player.vy = 0;
             this.handleCeilingHit(c, r);
           }
-        } else if (tileVal === 99) { // Flagpole collision
+        } else if (tileVal === 99) {
           this.completeLevel();
         }
       }
@@ -634,8 +725,6 @@ class Game {
 
   handleCeilingHit(col, row) {
     const tileVal = this.tilemap[row][col];
-    
-    // Shattering bricks
     if (tileVal === 3) {
       if (this.player.state !== 'small') {
         this.tilemap[row][col] = 0;
@@ -643,44 +732,30 @@ class Game {
         this.createBrickDebris(col * TILE_SIZE, row * TILE_SIZE);
         this.score += 50;
       } else {
-        // Just bump brick
         sounds.playStomp();
       }
-    } 
-    // Hit question blocks
-    else if (tileVal === 4 || tileVal === 5 || tileVal === 12) {
-      this.tilemap[row][col] = 6; // turn to empty block
+    } else if (tileVal === 4 || tileVal === 5 || tileVal === 12) {
+      this.tilemap[row][col] = 6;
       sounds.playStomp();
       this.score += 100;
 
-      if (tileVal === 4) { // Coin block
+      if (tileVal === 4) {
         this.coins++;
         sounds.playCoin();
-        // Coin spawning effect
         this.createSparkles(col * TILE_SIZE + 16, row * TILE_SIZE);
-      } else if (tileVal === 5) { // Mushroom block
+      } else if (tileVal === 5) {
         sounds.playPowerup();
         this.powerups.push({
-          x: col * TILE_SIZE,
-          y: row * TILE_SIZE - TILE_SIZE,
-          vx: 1.5,
-          vy: 0,
-          width: 28,
-          height: 28,
-          type: 'mushroom',
-          isGrounded: false
+          x: col * TILE_SIZE, y: row * TILE_SIZE - TILE_SIZE,
+          vx: 1.6, vy: 0, width: 28, height: 28, type: 'mushroom',
+          collected: false
         });
-      } else if (tileVal === 12) { // Fireflower block
+      } else if (tileVal === 12) {
         sounds.playPowerup();
         this.powerups.push({
-          x: col * TILE_SIZE,
-          y: row * TILE_SIZE - TILE_SIZE,
-          vx: 0,
-          vy: 0,
-          width: 28,
-          height: 28,
-          type: 'fireflower',
-          isGrounded: true
+          x: col * TILE_SIZE, y: row * TILE_SIZE - TILE_SIZE,
+          vx: 0, vy: 0, width: 28, height: 28, type: 'fireflower',
+          collected: false
         });
       }
     }
@@ -692,128 +767,111 @@ class Game {
       if (p.type === 'mushroom') {
         p.vy += GRAVITY;
         p.x += p.vx;
-        
-        // Horizontal check
-        const pLeft = Math.floor(p.x / TILE_SIZE);
-        const pRight = Math.floor((p.x + p.width) / TILE_SIZE);
-        const pTop = Math.floor(p.y / TILE_SIZE);
-        const pBottom = Math.floor((p.y + p.height) / TILE_SIZE);
-
-        for (let r = pTop; r <= pBottom; r++) {
-          if (r < 0 || r >= this.mapRows) continue;
-          for (let c = pLeft; c <= pRight; c++) {
-            if (this.isSolidTile(this.tilemap[r][c])) {
-              if (p.vx > 0) {
-                p.x = c * TILE_SIZE - p.width;
-                p.vx = -p.vx;
-              } else if (p.vx < 0) {
-                p.x = (c + 1) * TILE_SIZE;
-                p.vx = -p.vx;
-              }
-            }
-          }
-        }
-
+        this.checkEnemyWallCollision(p);
         p.y += p.vy;
-        
-        // Vertical check
-        const pLeftY = Math.floor(p.x / TILE_SIZE);
-        const pRightY = Math.floor((p.x + p.width) / TILE_SIZE);
-        const pTopY = Math.floor(p.y / TILE_SIZE);
-        const pBottomY = Math.floor((p.y + p.height) / TILE_SIZE);
-
-        for (let r = pTopY; r <= pBottomY; r++) {
-          if (r < 0 || r >= this.mapRows) continue;
-          for (let c = pLeftY; c <= pRightY; c++) {
-            if (this.isSolidTile(this.tilemap[r][c])) {
-              if (p.vy > 0) {
-                p.y = r * TILE_SIZE - p.height;
-                p.vy = 0;
-              }
-            }
-          }
-        }
+        this.checkEnemyFloorCollision(p);
       }
-
-      // Check collision with player
       if (this.checkAABB(this.player, p)) {
         this.collectPowerup(p);
       }
     });
-    // Remove collected powerups
     this.powerups = this.powerups.filter(p => !p.collected);
 
-    // 2. Update Projectiles (Fireballs)
+    // 2. Update Projectiles
     this.projectiles.forEach(f => {
       f.vy += GRAVITY;
       f.x += f.vx;
-      
-      // Horizontal check
-      const fLeft = Math.floor(f.x / TILE_SIZE);
-      const fRight = Math.floor((f.x + f.width) / TILE_SIZE);
-      const fTop = Math.floor(f.y / TILE_SIZE);
-      const fBottom = Math.floor((f.y + f.height) / TILE_SIZE);
-
-      for (let r = fTop; r <= fBottom; r++) {
-        if (r < 0 || r >= this.mapRows) continue;
-        for (let c = fLeft; c <= fRight; c++) {
-          if (this.isSolidTile(this.tilemap[r][c])) {
-            f.exploded = true;
-          }
-        }
-      }
-
+      this.checkEnemyWallCollision(f);
       f.y += f.vy;
       
-      // Vertical bounce check
       const fLeftY = Math.floor(f.x / TILE_SIZE);
       const fRightY = Math.floor((f.x + f.width) / TILE_SIZE);
-      const fTopY = Math.floor(f.y / TILE_SIZE);
       const fBottomY = Math.floor((f.y + f.height) / TILE_SIZE);
-
-      for (let r = fTopY; r <= fBottomY; r++) {
-        if (r < 0 || r >= this.mapRows) continue;
+      if (fBottomY >= 0 && fBottomY < this.mapRows) {
         for (let c = fLeftY; c <= fRightY; c++) {
-          if (this.isSolidTile(this.tilemap[r][c])) {
-            if (f.vy > 0) {
-              f.y = r * TILE_SIZE - f.height;
-              f.vy = -6; // bounce up
-            }
+          if (this.isSolidTile(this.tilemap[fBottomY][c])) {
+            f.y = fBottomY * TILE_SIZE - f.height;
+            f.vy = -6; // bounce up
           }
         }
       }
 
-      // Hit enemies check
       this.enemies.forEach(e => {
         if (e.state !== 'squashed' && e.state !== 'kicked' && this.checkAABB(f, e)) {
           f.exploded = true;
           e.state = 'squashed';
-          e.vy = -5;
-          e.vx = f.vx * 0.5;
+          e.vy = -6.5;
+          e.vx = f.vx * 0.4;
           sounds.playStomp();
           this.score += 200;
         }
       });
     });
-    // Remove exploded fireballs
     this.projectiles = this.projectiles.filter(f => !f.exploded && f.y < this.canvas.height);
 
     // 3. Update Enemies
     this.enemies.forEach(e => {
+      // If shell is carried, lock it to player's front!
+      if (e.carried) {
+        e.vy = 0;
+        e.vx = 0;
+        e.x = this.player.x + (this.player.facing === 'right' ? this.player.width - 4 : -24);
+        e.y = this.player.y + this.player.height - 24;
+        return;
+      }
+
+      if (e.type === 'winged_koopa') {
+        // Rhythmic hop calculations
+        e.flyTimer += dt * 4;
+        e.vy = Math.sin(e.flyTimer) * 3;
+        e.x += e.vx;
+        this.checkEnemyWallCollision(e);
+        e.y += e.vy;
+
+        e.wingTimer += dt * 8;
+        e.wingFrame = Math.floor(e.wingTimer) % 2;
+
+        if (this.checkAABB(this.player, e) && this.player.deathTimer <= 0) {
+          if (this.player.vy > 0 && this.player.y + this.player.height - this.player.vy <= e.y + 12) {
+            // Clip wings and turn into a regular walking Koopa!
+            this.player.vy = -7.5;
+            sounds.playStomp();
+            e.type = 'koopa';
+            e.state = 'walk';
+            e.vx = -1.0;
+            this.createDust(e.x + 14, e.y + 18, 5);
+          } else {
+            this.hurtPlayer();
+          }
+        }
+        return;
+      }
+
       if (e.state === 'squashed') {
-        // Let squashed enemies fly off screen under gravity
         e.vy += GRAVITY;
         e.x += e.vx;
         e.y += e.vy;
         return;
       }
 
-      // Shell mechanics for Koopa
       if (e.state === 'shell') {
         e.vy += GRAVITY;
         e.y += e.vy;
         this.checkEnemyFloorCollision(e);
-        e.shellTimer += dt;
+
+        // Standard shell picking up mechanics!
+        if (this.checkAABB(this.player, e)) {
+          if ((this.input.run || this.input.shoot) && !this.player.carriedEntity) {
+            e.carried = true;
+            this.player.carriedEntity = e;
+          } else {
+            // Kick shell
+            e.state = 'kicked';
+            e.vx = this.player.facing === 'right' ? 9.0 : -9.0;
+            sounds.playThrow();
+            this.createDust(e.x + 14, e.y + 14, 4);
+          }
+        }
         return;
       }
 
@@ -824,36 +882,40 @@ class Game {
         e.y += e.vy;
         this.checkEnemyFloorCollision(e);
 
-        // Kicked shell can destroy other enemies!
+        // Kicked shell can stomp other enemies
         this.enemies.forEach(other => {
           if (other !== e && other.state !== 'squashed' && this.checkAABB(e, other)) {
             other.state = 'squashed';
-            other.vy = -5;
-            other.vx = e.vx * 0.5;
+            other.vy = -6;
+            other.vx = e.vx * 0.4;
             sounds.playStomp();
             this.score += 200;
           }
         });
+
+        // Hitting player
+        if (this.checkAABB(this.player, e) && this.player.deathTimer <= 0) {
+          // If falling onto shell
+          if (this.player.vy > 0 && this.player.y + this.player.height - this.player.vy <= e.y + 10) {
+            this.stompEnemy(e);
+          } else {
+            this.hurtPlayer();
+          }
+        }
         return;
       }
 
-      // Normal walking movement
+      // Normal walking physics
       e.vy += GRAVITY;
       e.x += e.vx;
       this.checkEnemyWallCollision(e);
       e.y += e.vy;
       this.checkEnemyFloorCollision(e);
 
-      // Animation frame
-      e.animTimer += dt * 5;
-      if (e.animTimer > 1) {
-        e.animFrame = (e.animFrame + 1) % 2;
-        e.animTimer = 0;
-      }
+      e.animTimer += dt * 6.5;
+      e.animFrame = Math.floor(e.animTimer) % 2;
 
-      // Collsion with player
       if (this.checkAABB(this.player, e) && this.player.deathTimer <= 0) {
-        // Stomp check: player is falling onto enemy's top portion
         if (this.player.vy > 0 && this.player.y + this.player.height - this.player.vy <= e.y + 10) {
           this.stompEnemy(e);
         } else {
@@ -862,7 +924,6 @@ class Game {
       }
     });
 
-    // Filter out entities falling off screen
     this.enemies = this.enemies.filter(e => e.y < this.canvas.height);
   }
 
@@ -879,11 +940,9 @@ class Game {
           if (e.vx > 0) {
             e.x = c * TILE_SIZE - e.width;
             e.vx = -e.vx;
-            e.direction = -1;
           } else if (e.vx < 0) {
             e.x = (c + 1) * TILE_SIZE;
             e.vx = -e.vx;
-            e.direction = 1;
           }
         }
       }
@@ -910,12 +969,12 @@ class Game {
   }
 
   stompEnemy(e) {
-    this.player.vy = -7.5; // Bounce player up
+    this.player.vy = -7.5;
     sounds.playStomp();
 
     if (e.type === 'goomba') {
       e.state = 'squashed';
-      e.vy = -3;
+      e.vy = -3.5;
       e.vx = 0;
       this.score += 100;
       this.createDust(e.x + 14, e.y + 14, 5);
@@ -925,20 +984,19 @@ class Game {
         e.vx = 0;
         e.vy = 0;
         e.width = 28;
-        e.height = 28; // shrinks to shell
+        e.height = 28;
         e.y += 8;
         e.shellTimer = 0;
         this.score += 100;
       } else if (e.state === 'shell') {
-        // Kick shell
+        // Kick
         e.state = 'kicked';
-        e.vx = this.player.facing === 'right' ? 8 : -8;
-        sounds.playStomp();
+        e.vx = this.player.facing === 'right' ? 9.0 : -9.0;
+        sounds.playThrow();
       } else if (e.state === 'kicked') {
-        // Stop shell
+        // Stop
         e.state = 'shell';
         e.vx = 0;
-        e.shellTimer = 0;
       }
     }
   }
@@ -952,29 +1010,32 @@ class Game {
       if (this.player.state === 'small') {
         this.player.state = 'super';
         this.player.y -= 14;
-        this.player.height = 42; // grow bigger
+        this.player.height = 44; // grow taller
       }
     } else if (p.type === 'fireflower') {
       this.player.state = 'fire';
-      if (this.player.height === 28) {
+      if (this.player.height === 30) {
         this.player.y -= 14;
-        this.player.height = 42;
+        this.player.height = 44;
       }
     }
-
     this.createSparkles(p.x + 14, p.y + 14);
   }
 
   hurtPlayer() {
     if (this.player.invincibilityFrames > 0) return;
 
+    if (this.player.carriedEntity) {
+      this.throwCarriedShell();
+    }
+
     if (this.player.state === 'fire') {
       this.player.state = 'super';
       this.player.invincibilityFrames = 60;
-      sounds.playDie(); // play mini damage tone
+      sounds.playDie();
     } else if (this.player.state === 'super') {
       this.player.state = 'small';
-      this.player.height = 28;
+      this.player.height = 30;
       this.player.invincibilityFrames = 60;
       sounds.playDie();
     } else {
@@ -984,8 +1045,8 @@ class Game {
 
   killPlayer() {
     if (this.player.deathTimer > 0) return;
-    this.player.deathTimer = 2.0; // 2 seconds death animation
-    this.player.vy = -10;
+    this.player.deathTimer = 2.0;
+    this.player.vy = -10.5;
     this.player.vx = 0;
     sounds.playDie();
     this.lives--;
@@ -1014,19 +1075,41 @@ class Game {
   }
 
   draw() {
-    // Clear canvas
-    this.ctx.fillStyle = '#5c94fc'; // Retro Sky blue
+    // 16-Bit Gradients Background Layer 1
+    const skyGrad = this.ctx.createLinearGradient(0, 0, 0, this.canvas.height);
+    skyGrad.addColorStop(0, '#0c0728'); // deep indigo
+    skyGrad.addColorStop(1, '#3a225d'); // rich violet
+    this.ctx.fillStyle = skyGrad;
     this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-    // Save context for camera transformation
+    // Save camera translate matrix
     this.ctx.save();
     this.ctx.translate(-this.camera.x, 0);
 
-    // Draw Background Scenery (Clouds, Mountains, Bushes)
-    this.drawDecorations();
+    // Draw Parallax Layer 2: Distant Mountains (0.22x Scroll Speed)
+    this.drawParallaxMountains(0.22);
 
-    // Draw Tilemap
+    // Draw Parallax Layer 3: Closer Green Hills (0.45x Scroll Speed)
+    this.drawParallaxHills(0.45);
+
+    // Draw Foreground Tilemap
     this.drawTilemap();
+
+    // Draw Platforms
+    this.movingPlatforms.forEach(plat => {
+      this.ctx.fillStyle = '#fca044'; // Orange/Wood logs
+      this.ctx.fillRect(plat.x, plat.y, plat.width, plat.height);
+      this.ctx.strokeStyle = '#000000';
+      this.ctx.lineWidth = 3;
+      this.ctx.strokeRect(plat.x, plat.y, plat.width, plat.height);
+      // Ring splits on log
+      this.ctx.beginPath();
+      this.ctx.moveTo(plat.x + 32, plat.y);
+      this.ctx.lineTo(plat.x + 32, plat.y + plat.height);
+      this.ctx.moveTo(plat.x + 64, plat.y);
+      this.ctx.lineTo(plat.x + 64, plat.y + plat.height);
+      this.ctx.stroke();
+    });
 
     // Draw Entities
     this.drawEntities();
@@ -1037,26 +1120,55 @@ class Game {
       this.ctx.fillRect(p.x, p.y, p.size, p.size);
     });
 
-    // Restore camera matrix
     this.ctx.restore();
   }
 
-  drawDecorations() {
-    // Procedural cute 8-bit clouds/hills
-    for (let c = 0; c < this.mapCols; c += 15) {
-      // Hill / Mountain
-      this.ctx.fillStyle = '#00a200';
+  drawParallaxMountains(scrollRatio) {
+    const startX = this.camera.x * scrollRatio;
+    this.ctx.save();
+    this.ctx.translate(startX, 0);
+
+    // Dynamic mountains layout
+    for (let i = -1; i < 6; i++) {
+      const x = i * 280;
+      this.ctx.fillStyle = 'rgba(54, 30, 84, 0.65)'; // Distant purple mountain
       this.ctx.beginPath();
-      this.ctx.moveTo(c * TILE_SIZE - 64, 13 * TILE_SIZE);
-      this.ctx.lineTo(c * TILE_SIZE, 10 * TILE_SIZE);
-      this.ctx.lineTo(c * TILE_SIZE + 64, 13 * TILE_SIZE);
+      this.ctx.moveTo(x - 140, 420);
+      this.ctx.lineTo(x + 70, 200);
+      this.ctx.lineTo(x + 280, 420);
       this.ctx.fill();
 
-      // Clouds
-      this.ctx.fillStyle = '#ffffff';
-      this.ctx.fillRect(c * TILE_SIZE + 100, 2 * TILE_SIZE, 80, 20);
-      this.ctx.fillRect(c * TILE_SIZE + 120, 2 * TILE_SIZE - 10, 40, 20);
+      this.ctx.fillStyle = 'rgba(42, 22, 68, 0.8)'; // Overlay darker mountain
+      this.ctx.beginPath();
+      this.ctx.moveTo(x, 420);
+      this.ctx.lineTo(x + 160, 250);
+      this.ctx.lineTo(x + 320, 420);
+      this.ctx.fill();
     }
+    this.ctx.restore();
+  }
+
+  drawParallaxHills(scrollRatio) {
+    const startX = this.camera.x * scrollRatio;
+    this.ctx.save();
+    this.ctx.translate(startX, 0);
+
+    for (let i = -1; i < 7; i++) {
+      const x = i * 180;
+      this.ctx.fillStyle = '#0f612d'; // Forest green hill
+      this.ctx.beginPath();
+      this.ctx.arc(x + 90, 420, 100, Math.PI, 0);
+      this.ctx.fill();
+
+      // Mini bushes/trees
+      this.ctx.fillStyle = '#1c8845';
+      this.ctx.fillRect(x + 30, 310, 16, 20);
+      this.ctx.fillStyle = '#0f612d';
+      this.ctx.beginPath();
+      this.ctx.arc(x + 38, 300, 16, 0, Math.PI * 2);
+      this.ctx.fill();
+    }
+    this.ctx.restore();
   }
 
   drawTilemap() {
@@ -1074,116 +1186,108 @@ class Game {
 
         switch (tileVal) {
           case 1: // Dirt
-            this.ctx.fillStyle = '#b84418';
+            this.ctx.fillStyle = '#a6542d'; // 16-bit Chocolate clay dirt
             this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-            this.ctx.fillStyle = '#782800';
-            this.ctx.fillRect(x, y + TILE_SIZE - 4, TILE_SIZE, 4);
+            this.ctx.strokeStyle = '#000000';
+            this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
             break;
 
-          case 2: // Grass Top
-            this.ctx.fillStyle = '#b84418';
+          case 2: // Grass top cap
+            this.ctx.fillStyle = '#a6542d';
             this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-            this.ctx.fillStyle = '#00a200'; // Green cap
-            this.ctx.fillRect(x, y, TILE_SIZE, 8);
-            this.ctx.fillStyle = '#00e600'; // Light details
-            this.ctx.fillRect(x + 4, y, 4, 4);
-            this.ctx.fillRect(x + 16, y, 4, 4);
+            this.ctx.fillStyle = '#10943a'; // Vibrant green top
+            this.ctx.fillRect(x, y, TILE_SIZE, 10);
+            this.ctx.fillStyle = '#4ae64a'; // Grass highlight line
+            this.ctx.fillRect(x, y, TILE_SIZE, 4);
+            this.ctx.strokeStyle = '#000000';
+            this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
             break;
 
-          case 3: // Brick
-            this.ctx.fillStyle = '#b84418';
+          case 3: // 16-Bit Brick (Detailed 3D borders)
+            this.ctx.fillStyle = '#d84e1b';
             this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
             this.ctx.strokeStyle = '#000000';
             this.ctx.lineWidth = 2;
             this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
-            // Brick lines
-            this.ctx.beginPath();
-            this.ctx.moveTo(x, y + 16);
-            this.ctx.lineTo(x + TILE_SIZE, y + 16);
-            this.ctx.moveTo(x + 16, y);
-            this.ctx.lineTo(x + 16, y + 16);
-            this.ctx.moveTo(x + 8, y + 16);
-            this.ctx.lineTo(x + 8, y + TILE_SIZE);
-            this.ctx.moveTo(x + 24, y + 16);
-            this.ctx.lineTo(x + 24, y + TILE_SIZE);
-            this.ctx.stroke();
+            // 3D bevel shade lines
+            this.ctx.fillStyle = '#ff9e7f';
+            this.ctx.fillRect(x + 2, y + 2, TILE_SIZE - 4, 3);
+            this.ctx.fillRect(x + 2, y + 2, 3, TILE_SIZE - 4);
             break;
 
-          case 4: // Question Coin
-          case 5: // Question Mushroom
-          case 12: // Question Flower
-            this.ctx.fillStyle = '#fc9838'; // orange block
+          case 4: // Question block
+          case 5: // Question block
+          case 12: // Question block
+            this.ctx.fillStyle = '#fcb014'; // Bright yellow orange block
             this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
             this.ctx.strokeStyle = '#000000';
-            this.ctx.lineWidth = 2;
+            this.ctx.lineWidth = 2.5;
             this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
-            // Draw a quick retro question mark
-            this.ctx.fillStyle = '#ffffff';
-            this.ctx.font = 'bold 16px monospace';
-            this.ctx.fillText('?', x + 10, y + 22);
+            // question details
+            this.ctx.fillStyle = '#fff';
+            this.ctx.font = 'bold 18px monospace';
+            this.ctx.fillText('?', x + 11, y + 23);
             break;
 
-          case 6: // Hit block (empty brown)
-            this.ctx.fillStyle = '#782800';
-            this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-            this.ctx.strokeStyle = '#000000';
-            this.ctx.lineWidth = 2;
-            this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
-            break;
-
-          case 7: // Solid Stone Block (Stairs)
-            this.ctx.fillStyle = '#fce4a0';
+          case 6: // Hit block (empty dark block)
+            this.ctx.fillStyle = '#5c3a21';
             this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
             this.ctx.strokeStyle = '#000000';
             this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
             break;
 
-          case 8: // Pipe top-left
-            this.ctx.fillStyle = '#00a200';
+          case 7: // Solid Beveled Block (Stairs)
+            this.ctx.fillStyle = '#cca064';
             this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-            this.ctx.fillStyle = '#00e600';
-            this.ctx.fillRect(x + 4, y, 4, TILE_SIZE);
             this.ctx.strokeStyle = '#000000';
             this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
             break;
 
-          case 9: // Pipe top-right
-            this.ctx.fillStyle = '#00a200';
+          case 8: // Pipe Top-Left
+            this.ctx.fillStyle = '#10943a';
             this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-            this.ctx.fillStyle = '#005c00'; // darker shade
-            this.ctx.fillRect(x + 20, y, TILE_SIZE - 20, TILE_SIZE);
+            this.ctx.fillStyle = '#4ae64a'; // Glow shine
+            this.ctx.fillRect(x + 6, y, 6, TILE_SIZE);
             this.ctx.strokeStyle = '#000000';
             this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
             break;
 
-          case 10: // Pipe shaft-left
-            this.ctx.fillStyle = '#00a200';
+          case 9: // Pipe Top-Right
+            this.ctx.fillStyle = '#10943a';
+            this.ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
+            this.ctx.fillStyle = '#065c1e'; // Shadow
+            this.ctx.fillRect(x + 18, y, TILE_SIZE - 18, TILE_SIZE);
+            this.ctx.strokeStyle = '#000000';
+            this.ctx.strokeRect(x, y, TILE_SIZE, TILE_SIZE);
+            break;
+
+          case 10: // Pipe Shaft-Left
+            this.ctx.fillStyle = '#10943a';
             this.ctx.fillRect(x + 4, y, TILE_SIZE - 4, TILE_SIZE);
-            this.ctx.fillStyle = '#00e600';
-            this.ctx.fillRect(x + 8, y, 4, TILE_SIZE);
+            this.ctx.fillStyle = '#4ae64a';
+            this.ctx.fillRect(x + 8, y, 6, TILE_SIZE);
             this.ctx.strokeStyle = '#000000';
             this.ctx.strokeRect(x + 4, y, TILE_SIZE - 4, TILE_SIZE);
             break;
 
-          case 11: // Pipe shaft-right
-            this.ctx.fillStyle = '#00a200';
+          case 11: // Pipe Shaft-Right
+            this.ctx.fillStyle = '#10943a';
             this.ctx.fillRect(x, y, TILE_SIZE - 4, TILE_SIZE);
-            this.ctx.fillStyle = '#005c00';
-            this.ctx.fillRect(x + 16, y, TILE_SIZE - 20, TILE_SIZE);
+            this.ctx.fillStyle = '#065c1e';
+            this.ctx.fillRect(x + 14, y, TILE_SIZE - 18, TILE_SIZE);
             this.ctx.strokeStyle = '#000000';
             this.ctx.strokeRect(x, y, TILE_SIZE - 4, TILE_SIZE);
             break;
 
-          case 99: // Flagpole
-            this.ctx.fillStyle = '#ffffff';
+          case 99: // Flagpole rod
+            this.ctx.fillStyle = '#e6e6e6';
             this.ctx.fillRect(x + 14, y, 4, TILE_SIZE);
-            // Draw flag at row 3
+            // draw horizontal moving clear tape at r === 3
             if (r === 3) {
+              this.ctx.fillStyle = '#fff';
+              this.ctx.fillRect(x - 20, y + 8, 44, 12);
               this.ctx.fillStyle = '#ff0000';
-              this.ctx.fillRect(x - 12, y, 26, 16);
-              // Draw white skull/circle in flag center
-              this.ctx.fillStyle = '#ffffff';
-              this.ctx.fillRect(x - 4, y + 4, 8, 8);
+              this.ctx.fillRect(x - 20, y + 10, 44, 2);
             }
             break;
         }
@@ -1195,36 +1299,48 @@ class Game {
     // 1. Draw Player
     if (this.player.deathTimer > 0 || this.player.invincibilityFrames % 4 < 2) {
       this.ctx.save();
-      // Mirror if facing left
       if (this.player.facing === 'left') {
-        this.ctx.translate(this.player.x + this.player.width/2, this.player.y + this.player.height/2);
+        this.ctx.translate(this.player.x + this.player.width / 2, this.player.y + this.player.height / 2);
         this.ctx.scale(-1, 1);
-        this.ctx.translate(-(this.player.x + this.player.width/2), -(this.player.y + this.player.height/2));
+        this.ctx.translate(-(this.player.x + this.player.width / 2), -(this.player.y + this.player.height / 2));
       }
 
-      // Draw custom 8-bit Mario style sprites
-      let colorPalette = ['#ff0000', '#0000ff', '#fca044']; // Red hat/shirt, blue overalls, peach skin
+      // Detailed 16-bit color palettes
+      let colorPalette = ['#e60012', '#0044ff', '#ffbfa5', '#fcb014']; // Vibrant red, deep blue, clean peach skin, gold belt
       if (this.player.state === 'fire') {
-        colorPalette = ['#ffffff', '#ff0000', '#fca044']; // White hat/shirt, red overalls
+        colorPalette = ['#ffffff', '#e60012', '#ffbfa5', '#fcb014']; // Fire white cap/shirt
       }
 
-      this.ctx.fillStyle = colorPalette[0]; // Primary (Red/White)
-      this.ctx.fillRect(this.player.x + 4, this.player.y, this.player.width - 8, 6); // Hat
-      
-      this.ctx.fillStyle = colorPalette[2]; // Peach skin
-      this.ctx.fillRect(this.player.x + 6, this.player.y + 6, this.player.width - 12, 8); // Face
+      // Draw Cap
+      this.ctx.fillStyle = colorPalette[0];
+      this.ctx.fillRect(this.player.x + 3, this.player.y, this.player.width - 6, 7); // Hat
       this.ctx.fillStyle = '#000000';
-      this.ctx.fillRect(this.player.x + this.player.width - 8, this.player.y + 8, 2, 2); // Eye
+      this.ctx.fillRect(this.player.x + this.player.width - 7, this.player.y + 3, 4, 3); // Brim shadow
+      
+      // Draw Face details (rounded eyes, mustache)
+      this.ctx.fillStyle = colorPalette[2];
+      this.ctx.fillRect(this.player.x + 5, this.player.y + 7, this.player.width - 10, 8); // Face
+      this.ctx.fillStyle = '#000';
+      this.ctx.fillRect(this.player.x + this.player.width - 8, this.player.y + 9, 2, 3); // Detailed eye
+      this.ctx.fillStyle = '#653a00';
+      this.ctx.fillRect(this.player.x + this.player.width - 9, this.player.y + 12, 5, 2); // Mustache
 
+      // Draw Shirt & Overalls
       this.ctx.fillStyle = colorPalette[0]; // Shirt
-      this.ctx.fillRect(this.player.x + 4, this.player.y + 14, this.player.width - 8, 8);
-      
-      this.ctx.fillStyle = colorPalette[1]; // Overalls
-      this.ctx.fillRect(this.player.x + 6, this.player.y + 18, this.player.width - 12, 10);
-      
-      if (this.player.height > 28) {
-        // Legs extension for Big Mario
-        this.ctx.fillRect(this.player.x + 4, this.player.y + 28, this.player.width - 8, 14);
+      this.ctx.fillRect(this.player.x + 3, this.player.y + 15, this.player.width - 6, 8);
+
+      // Overalls with straps
+      this.ctx.fillStyle = colorPalette[1];
+      this.ctx.fillRect(this.player.x + 5, this.player.y + 18, this.player.width - 10, 12);
+      // Yellow buttons
+      this.ctx.fillStyle = colorPalette[3];
+      this.ctx.fillRect(this.player.x + 8, this.player.y + 20, 2, 2);
+      this.ctx.fillRect(this.player.x + 16, this.player.y + 20, 2, 2);
+
+      if (this.player.height > 30) {
+        // Legs expansion for Super Mario
+        this.ctx.fillStyle = colorPalette[1];
+        this.ctx.fillRect(this.player.x + 4, this.player.y + 30, this.player.width - 8, 14);
       }
 
       this.ctx.restore();
@@ -1233,31 +1349,53 @@ class Game {
     // 2. Draw Enemies
     this.enemies.forEach(e => {
       if (e.type === 'goomba') {
-        this.ctx.fillStyle = '#782800'; // Brown body
+        this.ctx.fillStyle = '#8b5a2b';
         if (e.state === 'squashed') {
-          this.ctx.fillRect(e.x, e.y + 20, e.width, 8);
+          this.ctx.fillRect(e.x, e.y + 22, e.width, 6);
         } else {
           this.ctx.fillRect(e.x + 2, e.y, e.width - 4, 18); // Head
-          this.ctx.fillStyle = '#fca044'; // Mouth area
-          this.ctx.fillRect(e.x + 6, e.y + 18, e.width - 12, 6);
-          this.ctx.fillStyle = '#000000'; // Feet
-          this.ctx.fillRect(e.x + 2 + (e.animFrame * 4), e.y + 24, 8, 4);
-          this.ctx.fillRect(e.x + 18 - (e.animFrame * 4), e.y + 24, 8, 4);
+          // Eye highlights
+          this.ctx.fillStyle = '#fff';
+          this.ctx.fillRect(e.x + 6, e.y + 4, 3, 5);
+          this.ctx.fillRect(e.x + 18, e.y + 4, 3, 5);
+          this.ctx.fillStyle = '#000';
+          this.ctx.fillRect(e.x + 7, e.y + 6, 2, 3);
+          this.ctx.fillRect(e.x + 19, e.y + 6, 2, 3);
+          // Dark feet
+          this.ctx.fillStyle = '#1c1c1c';
+          this.ctx.fillRect(e.x + 3 + (e.animFrame * 5), e.y + 24, 7, 4);
+          this.ctx.fillRect(e.x + 17 - (e.animFrame * 5), e.y + 24, 7, 4);
         }
-      } else if (e.type === 'koopa') {
+      } else if (e.type === 'koopa' || e.type === 'winged_koopa') {
         if (e.state === 'shell' || e.state === 'kicked') {
-          this.ctx.fillStyle = '#00a200'; // Green shell
-          this.ctx.fillRect(e.x, e.y, 28, 28);
+          this.ctx.fillStyle = '#10943a';
+          this.ctx.fillRect(e.x, e.y, e.width, e.height);
           this.ctx.strokeStyle = '#000000';
-          this.ctx.strokeRect(e.x, e.y, 28, 28);
+          this.ctx.strokeRect(e.x, e.y, e.width, e.height);
+          // Shell lines
+          this.ctx.fillStyle = '#fff';
+          this.ctx.fillRect(e.x + 4, e.y + 4, 20, 4);
         } else {
-          this.ctx.fillStyle = '#ffd700'; // Yellow body
-          this.ctx.fillRect(e.x + 6, e.y, 16, 20); // Head/neck
-          this.ctx.fillStyle = '#00a200'; // Green shell back
-          this.ctx.fillRect(e.x + 2, e.y + 12, 24, 20);
-          this.ctx.fillStyle = '#ffd700'; // Feet
-          this.ctx.fillRect(e.x + 4 + (e.animFrame * 4), e.y + 32, 6, 4);
-          this.ctx.fillRect(e.x + 16 - (e.animFrame * 4), e.y + 32, 6, 4);
+          this.ctx.fillStyle = '#fca044'; // Yellow body
+          this.ctx.fillRect(e.x + 6, e.y, 16, 20); // Head/Neck
+          this.ctx.fillStyle = '#fff';
+          this.ctx.fillRect(e.x + 12, e.y + 4, 4, 6); // Eye
+          this.ctx.fillStyle = '#10943a'; // Green shell back
+          this.ctx.fillRect(e.x + 2, e.y + 14, 24, 18);
+          // Orange feet
+          this.ctx.fillStyle = '#fca044';
+          this.ctx.fillRect(e.x + 3 + (e.animFrame * 5), e.y + 32, 6, 4);
+          this.ctx.fillRect(e.x + 17 - (e.animFrame * 5), e.y + 32, 6, 4);
+
+          // Draw Wings if flying!
+          if (e.type === 'winged_koopa') {
+            this.ctx.fillStyle = '#ffffff';
+            if (e.wingFrame === 0) {
+              this.ctx.fillRect(e.x - 10, e.y + 10, 12, 10);
+            } else {
+              this.ctx.fillRect(e.x - 10, e.y + 4, 12, 10);
+            }
+          }
         }
       }
     });
@@ -1265,41 +1403,40 @@ class Game {
     // 3. Draw Powerups
     this.powerups.forEach(p => {
       if (p.type === 'mushroom') {
-        this.ctx.fillStyle = '#ff0000'; // Red top
+        this.ctx.fillStyle = '#e60012';
         this.ctx.fillRect(p.x, p.y, p.width, 16);
-        this.ctx.fillStyle = '#ffffff'; // White spots
+        this.ctx.fillStyle = '#ffffff';
         this.ctx.fillRect(p.x + 4, p.y + 4, 6, 6);
         this.ctx.fillRect(p.x + 18, p.y + 4, 6, 6);
-        this.ctx.fillStyle = '#fca044'; // Peach stem
+        this.ctx.fillStyle = '#ffdfca';
         this.ctx.fillRect(p.x + 8, p.y + 16, 12, 12);
       } else if (p.type === 'fireflower') {
-        // Animated glowing ring flower
-        this.ctx.fillStyle = '#ff0000';
+        this.ctx.fillStyle = '#e60012';
         this.ctx.fillRect(p.x + 6, p.y, 16, 16);
-        this.ctx.fillStyle = '#ffd700';
+        this.ctx.fillStyle = '#ffdf3a';
         this.ctx.fillRect(p.x + 10, p.y + 4, 8, 8);
-        this.ctx.fillStyle = '#00a200'; // Green leaves
+        this.ctx.fillStyle = '#10943a'; // leaves
         this.ctx.fillRect(p.x + 12, p.y + 16, 4, 12);
       }
     });
 
     // 4. Draw Projectiles
     this.projectiles.forEach(f => {
-      this.ctx.fillStyle = '#ff4500'; // Orange fire
+      this.ctx.fillStyle = '#ff3300';
       this.ctx.fillRect(f.x, f.y, f.width, f.height);
-      this.ctx.fillStyle = '#ffd700'; // Yellow core
+      this.ctx.fillStyle = '#ffff00';
       this.ctx.fillRect(f.x + 3, f.y + 3, 6, 6);
     });
   }
 }
 
-// Start Game system with bulletproof page load state check
+// Start game system with page load check
 function initGame() {
   const game = new Game('gameCanvas');
 
   let lastTime = performance.now();
   function loop(now) {
-    const dt = Math.min((now - lastTime) / 1000, 0.1); // cap elapsed time
+    const dt = Math.min((now - lastTime) / 1000, 0.1);
     lastTime = now;
 
     game.update(dt);
