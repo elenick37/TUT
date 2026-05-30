@@ -1,1 +1,3 @@
 fjiwjfejgoaeokgo
+RGEOKRKOKERGKER
+我要讓ai產生圖案
